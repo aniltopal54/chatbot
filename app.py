@@ -176,12 +176,10 @@ with st.sidebar:
             )
 
     st.markdown('<div class="section-label">💬 Oturum Kontrolü</div>', unsafe_allow_html=True)
-    st.markdown('<div class="new-chat-wrap">', unsafe_allow_html=True)
     if st.button("🔄 Yeni Sohbet", key="new_chat_btn", use_container_width=True):
         reset_conversation()
         st.toast("Sohbet geçmişi temizlendi, yeni sohbet başlatıldı!", icon="✨")
         st.rerun()
-    st.markdown("</div>", unsafe_allow_html=True)
 
     msg_count = len(st.session_state.messages)
     st.markdown(

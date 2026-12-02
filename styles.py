@@ -159,8 +159,8 @@ def get_custom_css() -> str:
         transform: translateX(2px);
     }
 
-    /* Yeni Sohbet Özel Çerçeveli Butonu */
-    .new-chat-wrap .stButton > button {
+    /* Yeni Sohbet Özel Çerçeveli Butonu (Slide 3 tasarımıyla birebir) */
+    section[data-testid="stSidebar"] .st-key-new_chat_btn button {
         background: rgba(200, 245, 71, 0.06) !important;
         color: var(--accent-lime) !important;
         border: 1.5px solid var(--accent-lime) !important;
@@ -169,21 +169,20 @@ def get_custom_css() -> str:
         justify-content: center !important;
         text-align: center !important;
         padding: 0.65rem 1rem !important;
-        margin-top: 6px !important;
     }
 
-    .new-chat-wrap .stButton > button p {
+    section[data-testid="stSidebar"] .st-key-new_chat_btn button p {
         color: var(--accent-lime) !important;
         font-weight: 700 !important;
     }
 
-    .new-chat-wrap .stButton > button:hover {
+    section[data-testid="stSidebar"] .st-key-new_chat_btn button:hover {
         background: var(--accent-lime) !important;
         color: var(--text-dark) !important;
         box-shadow: 0 6px 22px rgba(200, 245, 71, 0.25) !important;
     }
 
-    .new-chat-wrap .stButton > button:hover p {
+    section[data-testid="stSidebar"] .st-key-new_chat_btn button:hover p {
         color: var(--text-dark) !important;
     }
 
@@ -422,9 +421,18 @@ def get_custom_css() -> str:
         color: #E2E8FF !important;
         border: 1px solid rgba(255, 255, 255, 0.10) !important;
         border-radius: 12px !important;
-        font-size: 0.84rem !important;
-        padding: 0.55rem 0.9rem !important;
+        font-size: 0.83rem !important;
+        padding: 0.6rem 0.9rem !important;
+        height: auto !important;
+        min-height: 54px !important;
+        white-space: normal !important;
+        line-height: 1.35 !important;
         transition: all 0.18s ease !important;
+    }
+
+    .main .stButton > button p {
+        white-space: normal !important;
+        line-height: 1.35 !important;
     }
 
     .main .stButton > button:hover {
