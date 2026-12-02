@@ -39,8 +39,8 @@ Python, modern bir **Streamlit** web arayüzü ve çoklu **LLM API** desteği il
 ### 1. Projeyi İndirin ve Klasöre Girin
 
 ```bash
-git clone <repo-linki>
-cd yapay-zeka-sohbet-botu
+git clone https://github.com/aniltopal54/chatbot.git
+cd chatbot
 ```
 
 ### 2. Sanal Ortam (`venv`) Oluşturun ve Etkinleştirin
