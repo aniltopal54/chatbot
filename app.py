@@ -407,12 +407,19 @@ if user_input:
             typing_placeholder.empty()
 
             if llm_result.success:
-                if llm_result.model_used and llm_result.model_used != st.session_state.model_name:
+                if (
+                    llm_result.model_used
+                    and llm_result.provider_used == str(PROVIDERS[st.session_state.provider_id]["label"])
+                    and llm_result.model_used != st.session_state.model_name
+                ):
                     st.session_state.model_name = llm_result.model_used
                 reply_time = datetime.now().strftime("%H:%M")
                 st.markdown(llm_result.content)
+                meta_suffix = (
+                    f" · ⚡ {llm_result.model_used}" if llm_result.model_used else ""
+                )
                 st.markdown(
-                    f'<div class="msg-meta">{html.escape(active_char["name"])} · {reply_time}</div>',
+                    f'<div class="msg-meta">{html.escape(active_char["name"])} · {reply_time}{html.escape(meta_suffix)}</div>',
                     unsafe_allow_html=True,
                 )
                 # 3. Bot cevabını konuşma geçmişine ekle (sonraki sorular için hafıza!)

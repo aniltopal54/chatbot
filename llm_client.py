@@ -44,11 +44,11 @@ PROVIDERS: Dict[str, Dict[str, object]] = {
         "label": "Google Gemini",
         "env_key": "GEMINI_API_KEY",
         "models": [
+            "gemini-3-flash-preview",
+            "gemini-flash-lite-latest",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
-            "gemini-4-neon",
-            "gemini-4-carbon",
-            "gemini-2.5-flash",
+            "gemini-flash-latest",
         ],
         "key_url": "https://aistudio.google.com/apikey",
         "requires_key": True,
@@ -230,7 +230,7 @@ def is_using_live_models(provider_id: str) -> bool:
 
 
 def _fetch_gemini_models(api_key: str) -> List[str]:
-    """Google Gemini /v1beta/models uç noktasından aktif generateContent modellerini çeker."""
+    """Google Gemini /v1beta/models uç noktasından ücretsiz kotaya uygun metin modellerini çeker."""
     resp = requests.get(
         "https://generativelanguage.googleapis.com/v1beta/models",
         params={"key": api_key, "pageSize": 100},
@@ -238,7 +238,22 @@ def _fetch_gemini_models(api_key: str) -> List[str]:
     )
     if not resp.ok:
         return []
-    excluded = ("embedding", "imagen", "veo", "tts", "aqa", "learnlm", "bisheng", "vision-latest")
+    excluded = (
+        "embedding",
+        "imagen",
+        "image",
+        "veo",
+        "tts",
+        "audio",
+        "live",
+        "aqa",
+        "learnlm",
+        "bisheng",
+        "vision-latest",
+        "customtools",
+        "robotics",
+        "computer-use",
+    )
     models: List[str] = []
     for item in resp.json().get("models", []):
         methods = item.get("supportedGenerationMethods", [])
@@ -251,14 +266,15 @@ def _fetch_gemini_models(api_key: str) -> List[str]:
         ):
             models.append(short_id)
 
+    # Ücretsiz planda (Free Tier) kotası yüksek ve hızlı Flash / Flash-Lite modellerini en başa koy
     preferred = [
-        "gemini-4-neon",
-        "gemini-4-carbon",
+        "gemini-3-flash-preview",
+        "gemini-flash-lite-latest",
+        "gemini-3.1-flash-lite",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
-        "gemini-2.5-flash",
-        "gemini-2.5-pro",
+        "gemini-flash-latest",
     ]
     return _prioritize_models(sorted(models, reverse=True), preferred)
 
@@ -421,12 +437,22 @@ def _clean_history(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
     return cleaned
 
 
+def _get_other_configured_providers(exclude_provider: str) -> List[str]:
+    """Kota aşımı (429) durumunda devreye girebilecek diğer kayıtlı sağlayıcıları bulur."""
+    backups: List[str] = []
+    for pid in ["groq", "gemini", "openai", "anthropic"]:
+        if pid != exclude_provider and has_valid_configuration(pid):
+            backups.append(pid)
+    return backups
+
+
 def generate_bot_reply(
     messages: List[Dict[str, str]],
     system_prompt: str,
     provider_id: str,
     model_name: str,
-    timeout_seconds: int = 45,
+    timeout_seconds: int = 25,
+    allow_provider_failover: bool = True,
 ) -> LLMResponse:
     """
     Şimdiye kadarki tüm konuşmayı (messages) + seçili karakterin talimatını (system_prompt)
@@ -554,10 +580,27 @@ def generate_bot_reply(
         )
 
     except RuntimeError as exc:
+        err_str = str(exc)
+        # Seçili sağlayıcının tüm modellerinde kota/yoğunluk (429 / 503) varsa .env'deki yedek servise geç
+        if allow_provider_failover and ("429" in err_str or "503" in err_str or "kota" in err_str.lower()):
+            for backup_pid in _get_other_configured_providers(provider_id):
+                backup_models = get_available_models(backup_pid)
+                if backup_models:
+                    backup_res = generate_bot_reply(
+                        messages=messages,
+                        system_prompt=system_prompt,
+                        provider_id=backup_pid,
+                        model_name=backup_models[0],
+                        timeout_seconds=timeout_seconds,
+                        allow_provider_failover=False,
+                    )
+                    if backup_res.success:
+                        return backup_res
+
         return LLMResponse(
             success=False,
             error_title=f"{provider_label} Servis Uyarısı",
-            error_message=str(exc),
+            error_message=err_str,
             provider_used=provider_label,
             model_used=model_name,
         )
@@ -575,21 +618,36 @@ def generate_bot_reply(
         )
 
 
-def _is_deprecated_or_missing_model(resp: requests.Response) -> bool:
-    """HTTP yanıtının kullanımdan kaldırılmış veya bulunamayan bir model hatası olup olmadığını saptar."""
-    if resp.status_code not in (400, 404):
-        return False
-    lower = resp.text.lower()
-    keywords = (
-        "decommissioned",
-        "model_not_found",
-        "not_found",
-        "is not found",
-        "does not exist",
-        "deprecated",
-        "no longer supported",
-    )
-    return resp.status_code == 404 or any(k in lower for k in keywords)
+def _should_failover_model(resp: requests.Response) -> bool:
+    """
+    Model kullanımdan kalktıysa (404/400), ücretsiz planda kotası 0 ise (429)
+    veya o model sunucusu anlık yoğunsa (503) yedek modele geçiş yapılmasını sağlar.
+    """
+    if resp.status_code in (404, 429, 503):
+        return True
+    if resp.status_code == 400:
+        lower = resp.text.lower()
+        keywords = (
+            "decommissioned",
+            "model_not_found",
+            "not_found",
+            "is not found",
+            "does not exist",
+            "deprecated",
+            "no longer supported",
+            "response modalities",
+        )
+        return any(k in lower for k in keywords)
+    return False
+
+
+def _candidate_fallback_models(provider_id: str, current_model: str, limit: int = 3) -> List[str]:
+    """Seçili model başarısız olduğunda denenecek alternatif aktif modelleri döndürür."""
+    live = get_available_models(provider_id)
+    if not live:
+        live = get_available_models(provider_id, force_refresh=True)
+    candidates = [m for m in live if m != current_model]
+    return candidates[:limit]
 
 
 def _call_gemini(
@@ -599,7 +657,7 @@ def _call_gemini(
     history: List[Dict[str, str]],
     timeout: int,
 ) -> Tuple[str, str]:
-    """Google Gemini REST API çağrısı (canlı model kurtarma destekli)."""
+    """Google Gemini REST API çağrısı (429 kota / 503 yoğunluk / 404 model kurtarma destekli)."""
     contents = [
         {"role": "user" if msg["role"] == "user" else "model", "parts": [{"text": msg["content"]}]}
         for msg in history
@@ -619,17 +677,22 @@ def _call_gemini(
         timeout=timeout,
     )
 
-    if _is_deprecated_or_missing_model(resp):
-        live = get_available_models("gemini", force_refresh=True)
-        if live and live[0] != used_model:
-            used_model = live[0]
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{used_model}:generateContent",
-                params={"key": api_key},
-                headers={"Content-Type": "application/json"},
-                json=payload,
-                timeout=timeout,
-            )
+    if _should_failover_model(resp):
+        for candidate in _candidate_fallback_models("gemini", used_model, limit=3):
+            try:
+                retry_resp = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent",
+                    params={"key": api_key},
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                    timeout=timeout,
+                )
+                resp = retry_resp
+                used_model = candidate
+                if not _should_failover_model(resp):
+                    break
+            except requests.exceptions.Timeout:
+                continue
 
     _check_http_errors(resp, "GEMINI_API_KEY")
     data = resp.json()
@@ -654,7 +717,7 @@ def _call_openai_compatible(
     history: List[Dict[str, str]],
     timeout: int,
 ) -> Tuple[str, str]:
-    """OpenAI ve Groq uyumlu Chat Completions çağrısı (canlı model & parametre kurtarma destekli)."""
+    """OpenAI ve Groq uyumlu Chat Completions çağrısı (429 kota ve model kurtarma destekli)."""
     packaged_messages = [{"role": "system", "content": system_prompt}] + history
     used_model = model
     payload: Dict[str, object] = {
@@ -669,13 +732,13 @@ def _call_openai_compatible(
 
     resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
 
-    # Eski/kaldırılmış model hatası alınırsa canlı listedeki ilk aktif modele otomatik geç
-    if _is_deprecated_or_missing_model(resp):
-        live = get_available_models(provider_id, force_refresh=True)
-        if live and live[0] != used_model:
-            used_model = live[0]
+    if _should_failover_model(resp):
+        for candidate in _candidate_fallback_models(provider_id, used_model, limit=3):
+            used_model = candidate
             payload["model"] = used_model
             resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            if not _should_failover_model(resp):
+                break
 
     # Yeni nesil OpenAI reasoning modelleri özel temperature değerini reddederse parametresiz dene
     if resp.status_code == 400 and "temperature" in resp.text.lower():
@@ -699,7 +762,7 @@ def _call_anthropic(
     history: List[Dict[str, str]],
     timeout: int,
 ) -> Tuple[str, str]:
-    """Anthropic Claude Messages API çağrısı (canlı model kurtarma destekli)."""
+    """Anthropic Claude Messages API çağrısı (429 kota ve model kurtarma destekli)."""
     used_model = model
     payload = {
         "model": used_model,
@@ -720,10 +783,9 @@ def _call_anthropic(
         timeout=timeout,
     )
 
-    if _is_deprecated_or_missing_model(resp):
-        live = get_available_models("anthropic", force_refresh=True)
-        if live and live[0] != used_model:
-            used_model = live[0]
+    if _should_failover_model(resp):
+        for candidate in _candidate_fallback_models("anthropic", used_model, limit=3):
+            used_model = candidate
             payload["model"] = used_model
             resp = requests.post(
                 "https://api.anthropic.com/v1/messages",
@@ -731,6 +793,8 @@ def _call_anthropic(
                 json=payload,
                 timeout=timeout,
             )
+            if not _should_failover_model(resp):
+                break
 
     _check_http_errors(resp, "ANTHROPIC_API_KEY")
     data = resp.json()
