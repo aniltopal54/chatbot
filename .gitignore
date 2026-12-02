@@ -1,0 +1,19 @@
+# Gizli API anahtarları (GitHub'a ASLA yüklenmez)
+.env
+.env.local
+
+# Sanal ortam
+venv/
+.venv/
+env/
+
+# Python önbellek dosyaları
+__pycache__/
+*.py[cod]
+*$py.class
+
+# İşletim sistemi ve editör dosyaları
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
