@@ -10,6 +10,7 @@ Bu modül:
 """
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -43,7 +44,7 @@ PROVIDERS: Dict[str, Dict[str, object]] = {
     "groq": {
         "label": "Groq (Ultra Hızlı)",
         "env_key": "GROQ_API_KEY",
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
         "key_url": "https://console.groq.com/keys",
         "requires_key": True,
     },
@@ -111,6 +112,59 @@ def has_valid_configuration(provider_id: str) -> bool:
         return True
     env_name = str(info.get("env_key", ""))
     return bool(os.getenv(env_name, "").strip())
+
+
+_GROQ_MODELS_CACHE: List[str] = []
+
+
+def get_available_models(provider_id: str) -> List[str]:
+    """
+    Sağlayıcının güncel sohbet modellerini döndürür.
+    Groq seçiliyse API'den canlı aktif modelleri sorgular (kullanımdan kalkan modelleri önler).
+    """
+    default_list = [str(m) for m in PROVIDERS[provider_id]["models"]]  # type: ignore[index]
+    if provider_id != "groq":
+        return default_list
+
+    if _GROQ_MODELS_CACHE:
+        return list(_GROQ_MODELS_CACHE)
+
+    reload_environment()
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        return default_list
+
+    try:
+        resp = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=5,
+        )
+        if resp.ok:
+            excluded = ("whisper", "orpheus", "guard", "safeguard", "tts", "embed")
+            live_ids = [
+                str(item["id"])
+                for item in resp.json().get("data", [])
+                if item.get("id") and not any(ex in str(item["id"]).lower() for ex in excluded)
+            ]
+            if live_ids:
+                # Tercih edilen güçlü modelleri listenin en başına al
+                preferred = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+                ordered = [m for m in preferred if m in live_ids] + [
+                    m for m in sorted(live_ids) if m not in preferred
+                ]
+                _GROQ_MODELS_CACHE.extend(ordered)
+                return list(_GROQ_MODELS_CACHE)
+    except Exception:
+        pass
+
+    return default_list
+
+
+def _clean_model_output(text: str) -> str:
+    """Bazı düşünme (reasoning) modellerinin ürettiği <think>...</think> bloklarını temizler."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    return cleaned or text.strip()
 
 
 def save_api_key_to_env(
@@ -367,13 +421,30 @@ def _call_openai_compatible(
         json=payload,
         timeout=timeout,
     )
+    # Eski oturumda kullanımdan kaldırılmış bir Groq modeli seçili kaldıysa güncel modelle otomatik kurtar
+    if resp.status_code == 400 and "groq.com" in url and "decommissioned" in resp.text.lower():
+        fallback_models = get_available_models("groq")
+        fallback_model = fallback_models[0] if fallback_models else "openai/gpt-oss-120b"
+        if fallback_model != model:
+            payload["model"] = fallback_model
+            resp = requests.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=timeout,
+            )
+
     env_hint = "GROQ_API_KEY" if "groq.com" in url else "OPENAI_API_KEY"
     _check_http_errors(resp, env_hint)
     data = resp.json()
     choices = data.get("choices", [])
     if not choices:
         raise RuntimeError("API yanıtında geçerli bir mesaj seçeneği bulunamadı.")
-    return str(choices[0].get("message", {}).get("content", "")).strip()
+    raw_content = str(choices[0].get("message", {}).get("content", ""))
+    return _clean_model_output(raw_content)
 
 
 def _call_anthropic(

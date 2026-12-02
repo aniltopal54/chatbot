@@ -23,6 +23,7 @@ from llm_client import (
     PROVIDERS,
     detect_configured_provider,
     generate_bot_reply,
+    get_available_models,
     get_masked_key_preview,
     has_valid_configuration,
     save_api_key_to_env,
@@ -67,7 +68,7 @@ def init_session_state() -> None:
         st.session_state.provider_id = default_provider
 
     if "model_name" not in st.session_state:
-        models = list(PROVIDERS[st.session_state.provider_id]["models"])  # type: ignore[arg-type]
+        models = get_available_models(st.session_state.provider_id)
         st.session_state.model_name = str(models[0])
 
     if "last_error" not in st.session_state:
@@ -207,17 +208,15 @@ with st.sidebar:
 
         if chosen_provider != st.session_state.provider_id:
             st.session_state.provider_id = chosen_provider
-            first_model = list(PROVIDERS[chosen_provider]["models"])[0]  # type: ignore[arg-type]
+            first_model = get_available_models(chosen_provider)[0]
             st.session_state.model_name = str(first_model)
             st.session_state.last_error = None
             st.rerun()
 
-        available_models = [str(m) for m in PROVIDERS[chosen_provider]["models"]]  # type: ignore[arg-type]
-        model_idx = (
-            available_models.index(st.session_state.model_name)
-            if st.session_state.model_name in available_models
-            else 0
-        )
+        available_models = get_available_models(chosen_provider)
+        if st.session_state.model_name not in available_models:
+            st.session_state.model_name = available_models[0]
+        model_idx = available_models.index(st.session_state.model_name)
         st.session_state.model_name = st.selectbox(
             "Model",
             options=available_models,
@@ -362,52 +361,57 @@ if user_input:
         st.markdown(f'<div class="msg-meta">Sen · {now_str}</div>', unsafe_allow_html=True)
 
     # 2. Bekleme göstergesi ("yazıyor..." animasyonu + st.spinner)
-    with st.chat_message("assistant", avatar=active_char["icon"]):
-        st.markdown('<span class="role-marker-bot"></span>', unsafe_allow_html=True)
-        typing_placeholder = st.empty()
-        typing_placeholder.markdown(
-            """
-            <div class="typing-bubble">
-                <span>yazıyor…</span>
-                <div class="typing-dots"><span></span><span></span><span></span></div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        with st.spinner(f"{active_char['name']} yanıt hazırlıyor, yazıyor..."):
-            llm_result = generate_bot_reply(
-                messages=st.session_state.messages,
-                system_prompt=active_char["system_prompt"],
-                provider_id=st.session_state.provider_id,
-                model_name=st.session_state.model_name,
-            )
-
-        typing_placeholder.empty()
-
-        if llm_result.success:
-            reply_time = datetime.now().strftime("%H:%M")
-            st.markdown(llm_result.content)
-            st.markdown(
-                f'<div class="msg-meta">{html.escape(active_char["name"])} · {reply_time}</div>',
+    assistant_slot = st.empty()
+    with assistant_slot.container():
+        with st.chat_message("assistant", avatar=active_char["icon"]):
+            st.markdown('<span class="role-marker-bot"></span>', unsafe_allow_html=True)
+            typing_placeholder = st.empty()
+            typing_placeholder.markdown(
+                """
+                <div class="typing-bubble">
+                    <span>yazıyor…</span>
+                    <div class="typing-dots"><span></span><span></span><span></span></div>
+                </div>
+                """,
                 unsafe_allow_html=True,
             )
-            # 3. Bot cevabını konuşma geçmişine ekle (sonraki sorular için hafıza!)
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": llm_result.content,
-                    "timestamp": reply_time,
-                    "character_name": active_char["name"],
-                    "avatar": active_char["icon"],
+
+            with st.spinner(f"{active_char['name']} yanıt hazırlıyor, yazıyor..."):
+                llm_result = generate_bot_reply(
+                    messages=st.session_state.messages,
+                    system_prompt=active_char["system_prompt"],
+                    provider_id=st.session_state.provider_id,
+                    model_name=st.session_state.model_name,
+                )
+
+            typing_placeholder.empty()
+
+            if llm_result.success:
+                reply_time = datetime.now().strftime("%H:%M")
+                st.markdown(llm_result.content)
+                st.markdown(
+                    f'<div class="msg-meta">{html.escape(active_char["name"])} · {reply_time}</div>',
+                    unsafe_allow_html=True,
+                )
+                # 3. Bot cevabını konuşma geçmişine ekle (sonraki sorular için hafıza!)
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": llm_result.content,
+                        "timestamp": reply_time,
+                        "character_name": active_char["name"],
+                        "avatar": active_char["icon"],
+                    }
+                )
+            else:
+                # Hata durumunda uygulama çökmez; boş balon bırakmaz, anlaşılır hata bilgisini kaydeder
+                st.session_state.last_error = {
+                    "title": llm_result.error_title,
+                    "message": llm_result.error_message,
                 }
-            )
-        else:
-            # Hata durumunda uygulama çökmez; anlaşılır hata bilgisini kaydeder
-            st.session_state.last_error = {
-                "title": llm_result.error_title,
-                "message": llm_result.error_message,
-            }
+
+    if not llm_result.success:
+        assistant_slot.empty()
 
 # Hata durumu varsa anlaşılır uyarı kutusu ve "Tekrar Dene" butonu göster
 if st.session_state.last_error:
@@ -421,7 +425,7 @@ if st.session_state.last_error:
         """,
         unsafe_allow_html=True,
     )
-    retry_col, dismiss_col, _ = st.columns([1.4, 1.2, 3])
+    retry_col, dismiss_col, _ = st.columns([2.2, 1.5, 2.3])
     with retry_col:
         if st.button("🔁 Son Mesajı Tekrar Gönder", use_container_width=True):
             if st.session_state.messages and st.session_state.messages[-1]["role"] == "user":

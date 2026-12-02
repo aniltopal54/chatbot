@@ -295,6 +295,7 @@ def get_custom_css() -> str:
     /* Kullanıcı mesajını sağa hizala ve elektrik limonu (#C8F547) balon uygula */
     div[data-testid="stChatMessage"]:has(.role-marker-user) {
         flex-direction: row-reverse !important;
+        justify-content: flex-start !important;
     }
 
     div[data-testid="stChatMessage"]:has(.role-marker-user) div[data-testid="stChatMessageContent"] {
@@ -303,8 +304,9 @@ def get_custom_css() -> str:
         border-radius: 20px 20px 4px 20px !important;
         padding: 13px 18px !important;
         max-width: 76% !important;
-        flex-grow: 0 !important;
-        margin-left: auto !important;
+        width: fit-content !important;
+        flex: 0 1 auto !important;
+        margin: 0 !important;
         box-shadow: 0 8px 24px rgba(200, 245, 71, 0.20) !important;
     }
 
@@ -318,6 +320,7 @@ def get_custom_css() -> str:
     /* Bot mesajını sola hizala ve derin indigo (#212854) balon uygula */
     div[data-testid="stChatMessage"]:has(.role-marker-bot) {
         flex-direction: row !important;
+        justify-content: flex-start !important;
     }
 
     div[data-testid="stChatMessage"]:has(.role-marker-bot) div[data-testid="stChatMessageContent"] {
@@ -327,7 +330,8 @@ def get_custom_css() -> str:
         border-radius: 20px 20px 20px 4px !important;
         padding: 14px 20px !important;
         max-width: 84% !important;
-        flex-grow: 0 !important;
+        width: fit-content !important;
+        flex: 0 1 auto !important;
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28) !important;
     }
 
