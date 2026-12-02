@@ -23,6 +23,7 @@ from llm_client import (
     PROVIDERS,
     detect_configured_provider,
     generate_bot_reply,
+    get_masked_key_preview,
     has_valid_configuration,
     save_api_key_to_env,
 )
@@ -230,19 +231,33 @@ with st.sidebar:
         key_url = str(p_info["key_url"])
 
         if bool(p_info["requires_key"]):
-            st.caption(
-                f"Anahtar değişkeni: `{env_key_name}` ([Anahtar Al ↗]({key_url}))"
-            )
+            masked_preview = get_masked_key_preview(chosen_provider)
+            if masked_preview:
+                st.success(
+                    f"✅ `{env_key_name}` kalıcı olarak `.env` dosyasında kayıtlı "
+                    f"(`{masked_preview}`). Uygulamayı her açtığınızda otomatik okunur!"
+                )
+            else:
+                st.caption(
+                    f"Anahtar değişkeni: `{env_key_name}` ([Ücretsiz Anahtar Al ↗]({key_url}))"
+                )
             key_input = st.text_input(
-                f"{env_key_name} (.env'ye kaydet)",
+                "API Anahtarı (Bir kez kaydetmeniz yeterli)",
                 type="password",
-                placeholder="API anahtarınızı buraya yapıştırın...",
+                placeholder=(
+                    "Değiştirmek isterseniz yeni anahtarı yazın..."
+                    if masked_preview
+                    else "API anahtarınızı bir kez buraya yapıştırın..."
+                ),
             )
-            if st.button("💾 .env Dosyasına Kaydet", use_container_width=True):
+            if st.button("💾 .env Dosyasına Kalıcı Kaydet", use_container_width=True):
                 if key_input.strip():
                     save_api_key_to_env(env_key_name, key_input)
                     st.session_state.last_error = None
-                    st.success(f"{env_key_name} güvenli şekilde .env dosyasına kaydedildi!")
+                    st.success(
+                        f"{env_key_name} kalıcı olarak .env dosyasına kaydedildi! "
+                        "Artık tekrar girmenize gerek yok."
+                    )
                     time.sleep(0.5)
                     st.rerun()
                 else:

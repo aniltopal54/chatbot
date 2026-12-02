@@ -16,6 +16,9 @@ from typing import Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ENV_PATH = os.path.join(PROJECT_DIR, ".env")
+
 
 @dataclass
 class LLMResponse:
@@ -69,8 +72,21 @@ PROVIDERS: Dict[str, Dict[str, object]] = {
 
 
 def reload_environment() -> None:
-    """.env dosyasındaki ortam değişkenlerini yeniden yükler."""
-    load_dotenv(override=True)
+    """Proje klasöründeki .env dosyasından ortam değişkenlerini otomatik yükler."""
+    load_dotenv(dotenv_path=DEFAULT_ENV_PATH, override=True)
+
+
+def get_masked_key_preview(provider_id: str) -> str:
+    """Kayıtlı API anahtarının güvenli maskelenmiş önizlemesini döndürür (ör. AIza...9x2Q)."""
+    reload_environment()
+    info = PROVIDERS.get(provider_id, {})
+    env_name = str(info.get("env_key", ""))
+    val = os.getenv(env_name, "").strip()
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "••••••••"
+    return f"{val[:4]}••••••••{val[-4:]}"
 
 
 def detect_configured_provider() -> Tuple[str, bool]:
@@ -97,7 +113,9 @@ def has_valid_configuration(provider_id: str) -> bool:
     return bool(os.getenv(env_name, "").strip())
 
 
-def save_api_key_to_env(env_key_name: str, api_key_value: str, env_path: str = ".env") -> None:
+def save_api_key_to_env(
+    env_key_name: str, api_key_value: str, env_path: str = DEFAULT_ENV_PATH
+) -> None:
     """
     Kullanıcının girdiği API anahtarını güvenli biçimde yerel .env dosyasına yazar.
     (.env dosyası .gitignore içinde olduğu için GitHub'a gitmez.)
