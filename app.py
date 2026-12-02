@@ -21,11 +21,13 @@ import streamlit as st
 from characters import CHARACTERS
 from llm_client import (
     PROVIDERS,
+    clear_models_cache,
     detect_configured_provider,
     generate_bot_reply,
     get_available_models,
     get_masked_key_preview,
     has_valid_configuration,
+    is_using_live_models,
     save_api_key_to_env,
 )
 from styles import get_custom_css
@@ -223,6 +225,16 @@ with st.sidebar:
             index=model_idx,
         )
 
+        if is_using_live_models(chosen_provider):
+            st.caption(f"🟢 Sunucudan **{len(available_models)} güncel model** canlı çekildi.")
+
+        if st.button("🔄 Güncel Modelleri Sunucudan Çek", use_container_width=True):
+            clear_models_cache(chosen_provider)
+            refreshed = get_available_models(chosen_provider, force_refresh=True)
+            st.session_state.model_name = refreshed[0]
+            st.toast(f"{len(refreshed)} güncel model listelendi!", icon="⚡")
+            st.rerun()
+
         p_info = PROVIDERS[chosen_provider]
         env_key_name = str(p_info["env_key"])
         key_url = str(p_info["key_url"])
@@ -387,6 +399,8 @@ if user_input:
             typing_placeholder.empty()
 
             if llm_result.success:
+                if llm_result.model_used and llm_result.model_used != st.session_state.model_name:
+                    st.session_state.model_name = llm_result.model_used
                 reply_time = datetime.now().strftime("%H:%M")
                 st.markdown(llm_result.content)
                 st.markdown(

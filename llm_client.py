@@ -3,16 +3,20 @@ Yapay Zeka API İstemcisi (Multi-Provider LLM Katmanı)
 
 Bu modül:
 1. .env dosyasından API anahtarlarını güvenli şekilde okur (kod içinde gizli bilgi tutulmaz).
-2. Şimdiye kadarki TÜM konuşma geçmişini (messages) ve seçili karakterin talimatını
+2. Beş sağlayıcının tamamı (Google Gemini, Groq, OpenAI, Anthropic Claude ve yerel Ollama)
+   için güncel modelleri doğrudan resmi /models API uç noktalarından canlı olarak çeker.
+3. Şimdiye kadarki TÜM konuşma geçmişini (messages) ve seçili karakterin talimatını
    (system prompt) tek bir pakette birleştirerek modele gönderir (hafıza mekanizması).
-3. İnternet kesintisi, eksik/hatalı API anahtarı veya kota aşımı gibi durumlarda
+4. Kullanımdan kaldırılan (deprecated/decommissioned) bir model seçili kalırsa tüm
+   sağlayıcılarda otomatik olarak en güncel aktif modele geçiş yapar.
+5. İnternet kesintisi, eksik/hatalı API anahtarı veya kota aşımı gibi durumlarda
    uygulamanın çökmesini önler ve kullanıcıya anlaşılır Türkçe hata mesajları döndürür.
 """
 
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 import requests
 from dotenv import load_dotenv
@@ -33,43 +37,75 @@ class LLMResponse:
     model_used: str = ""
 
 
+# Anahtar girilmeden önce gösterilecek en güncel 2026 model listeleri
+# (API anahtarı mevcut olduğunda resmi sunucudan canlı liste çekilerek güncellenir)
 PROVIDERS: Dict[str, Dict[str, object]] = {
     "gemini": {
         "label": "Google Gemini",
         "env_key": "GEMINI_API_KEY",
-        "models": ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"],
+        "models": [
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-2.5-flash",
+        ],
         "key_url": "https://aistudio.google.com/apikey",
         "requires_key": True,
     },
     "groq": {
         "label": "Groq (Ultra Hızlı)",
         "env_key": "GROQ_API_KEY",
-        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+        "models": [
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
+            "allam-2-7b",
+        ],
         "key_url": "https://console.groq.com/keys",
         "requires_key": True,
     },
     "openai": {
         "label": "OpenAI (ChatGPT)",
         "env_key": "OPENAI_API_KEY",
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+        "models": [
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-6.2-astra",
+            "gpt-4o-mini",
+        ],
         "key_url": "https://platform.openai.com/api-keys",
         "requires_key": True,
     },
     "anthropic": {
         "label": "Anthropic (Claude)",
         "env_key": "ANTHROPIC_API_KEY",
-        "models": ["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"],
+        "models": [
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+        ],
         "key_url": "https://console.anthropic.com/",
         "requires_key": True,
     },
     "ollama": {
         "label": "Ollama (Yerel / Ücretsiz)",
         "env_key": "OLLAMA_BASE_URL",
-        "models": ["llama3.2", "qwen2.5", "mistral", "gemma2"],
+        "models": [
+            "qwen3.8",
+            "llama4",
+            "gemma3",
+            "deepseek-r1",
+            "llama3.2",
+        ],
         "key_url": "https://ollama.com/",
         "requires_key": False,
     },
 }
+
+_LIVE_MODELS_CACHE: Dict[str, List[str]] = {}
 
 
 def reload_environment() -> None:
@@ -77,8 +113,16 @@ def reload_environment() -> None:
     load_dotenv(dotenv_path=DEFAULT_ENV_PATH, override=True)
 
 
+def clear_models_cache(provider_id: str = "") -> None:
+    """Canlı model önbelleğini temizler (yeni anahtar kaydedildiğinde veya yenile butonunda)."""
+    if provider_id:
+        _LIVE_MODELS_CACHE.pop(provider_id, None)
+    else:
+        _LIVE_MODELS_CACHE.clear()
+
+
 def get_masked_key_preview(provider_id: str) -> str:
-    """Kayıtlı API anahtarının güvenli maskelenmiş önizlemesini döndürür (ör. AIza...9x2Q)."""
+    """Kayıtlı API anahtarının güvenli maskelenmiş önizlemesini döndürür (ör. AIza••••••••9x2Q)."""
     reload_environment()
     info = PROVIDERS.get(provider_id, {})
     env_name = str(info.get("env_key", ""))
@@ -114,51 +158,199 @@ def has_valid_configuration(provider_id: str) -> bool:
     return bool(os.getenv(env_name, "").strip())
 
 
-_GROQ_MODELS_CACHE: List[str] = []
+def _prioritize_models(live_ids: List[str], preferred: List[str]) -> List[str]:
+    """Tercih edilen güncel modelleri listenin en başına yerleştirir, kalanları korur."""
+    unique_live = list(dict.fromkeys(live_ids))
+    top: List[str] = []
+    for pref in preferred:
+        for m in unique_live:
+            if m == pref and m not in top:
+                top.append(m)
+        for m in unique_live:
+            if m.startswith(pref) and m not in top:
+                top.append(m)
+    rest = [m for m in unique_live if m not in top]
+    return top + rest
 
 
-def get_available_models(provider_id: str) -> List[str]:
+def get_available_models(provider_id: str, force_refresh: bool = False) -> List[str]:
     """
-    Sağlayıcının güncel sohbet modellerini döndürür.
-    Groq seçiliyse API'den canlı aktif modelleri sorgular (kullanımdan kalkan modelleri önler).
+    Tüm sağlayıcılar (Gemini, Groq, OpenAI, Claude, Ollama) için aktif sohbet modellerini
+    canlı olarak resmi API uç noktalarından çeker; anahtar yoksa güncel varsayılanları döndürür.
     """
     default_list = [str(m) for m in PROVIDERS[provider_id]["models"]]  # type: ignore[index]
-    if provider_id != "groq":
-        return default_list
 
-    if _GROQ_MODELS_CACHE:
-        return list(_GROQ_MODELS_CACHE)
+    if not force_refresh and provider_id in _LIVE_MODELS_CACHE:
+        return list(_LIVE_MODELS_CACHE[provider_id])
 
     reload_environment()
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key:
-        return default_list
+    env_name = str(PROVIDERS[provider_id]["env_key"])
+    api_key = os.getenv(env_name, "").strip()
 
+    live_models: List[str] = []
     try:
-        resp = requests.get(
-            "https://api.groq.com/openai/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=5,
-        )
-        if resp.ok:
-            excluded = ("whisper", "orpheus", "guard", "safeguard", "tts", "embed")
-            live_ids = [
-                str(item["id"])
-                for item in resp.json().get("data", [])
-                if item.get("id") and not any(ex in str(item["id"]).lower() for ex in excluded)
-            ]
-            if live_ids:
-                # Tercih edilen güçlü modelleri listenin en başına al
-                preferred = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
-                ordered = [m for m in preferred if m in live_ids] + [
-                    m for m in sorted(live_ids) if m not in preferred
-                ]
-                _GROQ_MODELS_CACHE.extend(ordered)
-                return list(_GROQ_MODELS_CACHE)
+        if provider_id == "gemini" and api_key:
+            live_models = _fetch_gemini_models(api_key)
+        elif provider_id == "groq" and api_key:
+            live_models = _fetch_groq_models(api_key)
+        elif provider_id == "openai" and api_key:
+            live_models = _fetch_openai_models(api_key)
+        elif provider_id == "anthropic" and api_key:
+            live_models = _fetch_anthropic_models(api_key)
+        elif provider_id == "ollama":
+            live_models = _fetch_ollama_models(api_key or "http://localhost:11434")
     except Exception:
-        pass
+        live_models = []
+
+    if live_models:
+        _LIVE_MODELS_CACHE[provider_id] = live_models
+        return list(live_models)
 
     return default_list
+
+
+def is_using_live_models(provider_id: str) -> bool:
+    """Seçili sağlayıcı için sunucudan canlı model listesi çekilip çekilmediğini döndürür."""
+    return provider_id in _LIVE_MODELS_CACHE and len(_LIVE_MODELS_CACHE[provider_id]) > 0
+
+
+def _fetch_gemini_models(api_key: str) -> List[str]:
+    """Google Gemini /v1beta/models uç noktasından aktif generateContent modellerini çeker."""
+    resp = requests.get(
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        params={"key": api_key, "pageSize": 100},
+        timeout=5,
+    )
+    if not resp.ok:
+        return []
+    excluded = ("embedding", "imagen", "veo", "tts", "aqa", "learnlm", "bisheng", "vision-latest")
+    models: List[str] = []
+    for item in resp.json().get("models", []):
+        methods = item.get("supportedGenerationMethods", [])
+        raw_name = str(item.get("name", ""))
+        short_id = raw_name.replace("models/", "")
+        if (
+            "generateContent" in methods
+            and short_id.startswith("gemini")
+            and not any(ex in short_id.lower() for ex in excluded)
+        ):
+            models.append(short_id)
+
+    preferred = [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+    ]
+    return _prioritize_models(sorted(models, reverse=True), preferred)
+
+
+def _fetch_groq_models(api_key: str) -> List[str]:
+    """Groq /openai/v1/models uç noktasından aktif sohbet modellerini çeker."""
+    resp = requests.get(
+        "https://api.groq.com/openai/v1/models",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=5,
+    )
+    if not resp.ok:
+        return []
+    excluded = ("whisper", "orpheus", "guard", "safeguard", "tts", "embed", "playai")
+    live_ids = [
+        str(item["id"])
+        for item in resp.json().get("data", [])
+        if item.get("id") and not any(ex in str(item["id"]).lower() for ex in excluded)
+    ]
+    preferred = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "llama", "qwen"]
+    return _prioritize_models(sorted(live_ids), preferred)
+
+
+def _fetch_openai_models(api_key: str) -> List[str]:
+    """OpenAI /v1/models uç noktasından aktif GPT sohbet modellerini çeker."""
+    resp = requests.get(
+        "https://api.openai.com/v1/models",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=5,
+    )
+    if not resp.ok:
+        return []
+    excluded = (
+        "whisper",
+        "tts",
+        "dall-e",
+        "image",
+        "embedding",
+        "moderation",
+        "realtime",
+        "audio",
+        "transcribe",
+        "babbage",
+        "davinci",
+        "instruct",
+        "search",
+        "codex",
+    )
+    live_ids = [
+        str(item["id"])
+        for item in resp.json().get("data", [])
+        if item.get("id")
+        and str(item["id"]).startswith(("gpt-", "chatgpt-"))
+        and not any(ex in str(item["id"]).lower() for ex in excluded)
+    ]
+    preferred = [
+        "gpt-6.2-sol",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6",
+        "gpt-5",
+        "gpt-4.1",
+        "gpt-4o",
+    ]
+    return _prioritize_models(sorted(live_ids, reverse=True), preferred)
+
+
+def _fetch_anthropic_models(api_key: str) -> List[str]:
+    """Anthropic /v1/models uç noktasından güncel Claude modellerini çeker."""
+    resp = requests.get(
+        "https://api.anthropic.com/v1/models",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+        },
+        timeout=5,
+    )
+    if not resp.ok:
+        return []
+    live_ids = [
+        str(item["id"])
+        for item in resp.json().get("data", [])
+        if item.get("id") and str(item["id"]).startswith("claude")
+    ]
+    preferred = [
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+        "claude-sonnet",
+        "claude-haiku",
+        "claude-opus",
+    ]
+    return _prioritize_models(live_ids, preferred)
+
+
+def _fetch_ollama_models(base_url: str) -> List[str]:
+    """Bilgisayarda çalışan yerel Ollama sunucusundan (/api/tags) yüklü modelleri çeker."""
+    resp = requests.get(f"{base_url.rstrip('/')}/api/tags", timeout=2)
+    if not resp.ok:
+        return []
+    return [
+        str(item["name"])
+        for item in resp.json().get("models", [])
+        if item.get("name")
+    ]
 
 
 def _clean_model_output(text: str) -> str:
@@ -200,6 +392,7 @@ def save_api_key_to_env(
         f.writelines(new_lines)
 
     reload_environment()
+    clear_models_cache()
 
 
 def _clean_history(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
@@ -260,10 +453,14 @@ def generate_bot_reply(
         )
 
     try:
+        actual_model = model_name
         if provider_id == "gemini":
-            reply_text = _call_gemini(api_key, model_name, system_prompt, history, timeout_seconds)
+            reply_text, actual_model = _call_gemini(
+                api_key, model_name, system_prompt, history, timeout_seconds
+            )
         elif provider_id == "groq":
-            reply_text = _call_openai_compatible(
+            reply_text, actual_model = _call_openai_compatible(
+                provider_id="groq",
                 url="https://api.groq.com/openai/v1/chat/completions",
                 api_key=api_key,
                 model=model_name,
@@ -272,7 +469,8 @@ def generate_bot_reply(
                 timeout=timeout_seconds,
             )
         elif provider_id == "openai":
-            reply_text = _call_openai_compatible(
+            reply_text, actual_model = _call_openai_compatible(
+                provider_id="openai",
                 url="https://api.openai.com/v1/chat/completions",
                 api_key=api_key,
                 model=model_name,
@@ -281,10 +479,14 @@ def generate_bot_reply(
                 timeout=timeout_seconds,
             )
         elif provider_id == "anthropic":
-            reply_text = _call_anthropic(api_key, model_name, system_prompt, history, timeout_seconds)
+            reply_text, actual_model = _call_anthropic(
+                api_key, model_name, system_prompt, history, timeout_seconds
+            )
         elif provider_id == "ollama":
             base_url = api_key or "http://localhost:11434"
-            reply_text = _call_ollama(base_url, model_name, system_prompt, history, timeout_seconds)
+            reply_text, actual_model = _call_ollama(
+                base_url, model_name, system_prompt, history, timeout_seconds
+            )
         else:
             raise ValueError("Desteklenmeyen sağlayıcı.")
 
@@ -292,7 +494,7 @@ def generate_bot_reply(
             success=True,
             content=reply_text,
             provider_used=provider_label,
-            model_used=model_name,
+            model_used=actual_model,
         )
 
     except requests.exceptions.ConnectionError:
@@ -358,93 +560,121 @@ def generate_bot_reply(
         )
 
 
+def _is_deprecated_or_missing_model(resp: requests.Response) -> bool:
+    """HTTP yanıtının kullanımdan kaldırılmış veya bulunamayan bir model hatası olup olmadığını saptar."""
+    if resp.status_code not in (400, 404):
+        return False
+    lower = resp.text.lower()
+    keywords = (
+        "decommissioned",
+        "model_not_found",
+        "not_found",
+        "is not found",
+        "does not exist",
+        "deprecated",
+        "no longer supported",
+    )
+    return resp.status_code == 404 or any(k in lower for k in keywords)
+
+
 def _call_gemini(
     api_key: str,
     model: str,
     system_prompt: str,
     history: List[Dict[str, str]],
     timeout: int,
-) -> str:
-    """Google Gemini REST API çağrısı (tüm konuşma geçmişi + system_instruction ile)."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    contents = []
-    for msg in history:
-        gemini_role = "user" if msg["role"] == "user" else "model"
-        contents.append({"role": gemini_role, "parts": [{"text": msg["content"]}]})
-
+) -> Tuple[str, str]:
+    """Google Gemini REST API çağrısı (canlı model kurtarma destekli)."""
+    contents = [
+        {"role": "user" if msg["role"] == "user" else "model", "parts": [{"text": msg["content"]}]}
+        for msg in history
+    ]
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {"temperature": 0.7},
     }
 
+    used_model = model
     resp = requests.post(
-        url,
+        f"https://generativelanguage.googleapis.com/v1beta/models/{used_model}:generateContent",
         params={"key": api_key},
         headers={"Content-Type": "application/json"},
         json=payload,
         timeout=timeout,
     )
+
+    if _is_deprecated_or_missing_model(resp):
+        live = get_available_models("gemini", force_refresh=True)
+        if live and live[0] != used_model:
+            used_model = live[0]
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{used_model}:generateContent",
+                params={"key": api_key},
+                headers={"Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout,
+            )
+
     _check_http_errors(resp, "GEMINI_API_KEY")
     data = resp.json()
     candidates = data.get("candidates", [])
     if not candidates:
         raise RuntimeError("Model bu mesaja uygun bir yanıt üretemedi (güvenlik filtresi veya boş yanıt).")
     parts = candidates[0].get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts).strip()
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought", False)).strip()
+    if not text:
+        text = "".join(p.get("text", "") for p in parts).strip()
     if not text:
         raise RuntimeError("Modelden boş bir yanıt döndü.")
-    return text
+    return _clean_model_output(text), used_model
 
 
 def _call_openai_compatible(
+    provider_id: str,
     url: str,
     api_key: str,
     model: str,
     system_prompt: str,
     history: List[Dict[str, str]],
     timeout: int,
-) -> str:
-    """OpenAI ve Groq uyumlu Chat Completions çağrısı (system prompt + tüm geçmiş)."""
+) -> Tuple[str, str]:
+    """OpenAI ve Groq uyumlu Chat Completions çağrısı (canlı model & parametre kurtarma destekli)."""
     packaged_messages = [{"role": "system", "content": system_prompt}] + history
-    payload = {
-        "model": model,
+    used_model = model
+    payload: Dict[str, object] = {
+        "model": used_model,
         "messages": packaged_messages,
         "temperature": 0.7,
     }
-    resp = requests.post(
-        url,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=timeout,
-    )
-    # Eski oturumda kullanımdan kaldırılmış bir Groq modeli seçili kaldıysa güncel modelle otomatik kurtar
-    if resp.status_code == 400 and "groq.com" in url and "decommissioned" in resp.text.lower():
-        fallback_models = get_available_models("groq")
-        fallback_model = fallback_models[0] if fallback_models else "openai/gpt-oss-120b"
-        if fallback_model != model:
-            payload["model"] = fallback_model
-            resp = requests.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=timeout,
-            )
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
 
-    env_hint = "GROQ_API_KEY" if "groq.com" in url else "OPENAI_API_KEY"
+    resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+
+    # Eski/kaldırılmış model hatası alınırsa canlı listedeki ilk aktif modele otomatik geç
+    if _is_deprecated_or_missing_model(resp):
+        live = get_available_models(provider_id, force_refresh=True)
+        if live and live[0] != used_model:
+            used_model = live[0]
+            payload["model"] = used_model
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+
+    # Yeni nesil OpenAI reasoning modelleri özel temperature değerini reddederse parametresiz dene
+    if resp.status_code == 400 and "temperature" in resp.text.lower():
+        payload.pop("temperature", None)
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+
+    env_hint = "GROQ_API_KEY" if provider_id == "groq" else "OPENAI_API_KEY"
     _check_http_errors(resp, env_hint)
     data = resp.json()
     choices = data.get("choices", [])
     if not choices:
         raise RuntimeError("API yanıtında geçerli bir mesaj seçeneği bulunamadı.")
     raw_content = str(choices[0].get("message", {}).get("content", ""))
-    return _clean_model_output(raw_content)
+    return _clean_model_output(raw_content), used_model
 
 
 def _call_anthropic(
@@ -453,31 +683,47 @@ def _call_anthropic(
     system_prompt: str,
     history: List[Dict[str, str]],
     timeout: int,
-) -> str:
-    """Anthropic Claude Messages API çağrısı (system + tüm konuşma geçmişi)."""
+) -> Tuple[str, str]:
+    """Anthropic Claude Messages API çağrısı (canlı model kurtarma destekli)."""
+    used_model = model
     payload = {
-        "model": model,
+        "model": used_model,
         "max_tokens": 1024,
         "system": system_prompt,
         "messages": history,
     }
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+    }
+
     resp = requests.post(
         "https://api.anthropic.com/v1/messages",
-        headers={
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         json=payload,
         timeout=timeout,
     )
+
+    if _is_deprecated_or_missing_model(resp):
+        live = get_available_models("anthropic", force_refresh=True)
+        if live and live[0] != used_model:
+            used_model = live[0]
+            payload["model"] = used_model
+            resp = requests.post(
+                "https://api.anthropic.com/v1/messages",
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+            )
+
     _check_http_errors(resp, "ANTHROPIC_API_KEY")
     data = resp.json()
     blocks = data.get("content", [])
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
     if not text:
         raise RuntimeError("Claude modelinden boş yanıt döndü.")
-    return text
+    return _clean_model_output(text), used_model
 
 
 def _call_ollama(
@@ -486,23 +732,34 @@ def _call_ollama(
     system_prompt: str,
     history: List[Dict[str, str]],
     timeout: int,
-) -> str:
-    """Yerel Ollama /api/chat çağrısı (system prompt + tüm konuşma geçmişi)."""
+) -> Tuple[str, str]:
+    """Yerel Ollama /api/chat çağrısı (bilgisayarda yüklü modeli otomatik algılar)."""
     endpoint = f"{base_url.rstrip('/')}/api/chat"
     packaged_messages = [{"role": "system", "content": system_prompt}] + history
+    used_model = model
     payload = {
-        "model": model,
+        "model": used_model,
         "messages": packaged_messages,
         "stream": False,
     }
     resp = requests.post(endpoint, json=payload, timeout=timeout)
+
+    if resp.status_code == 404:
+        installed = get_available_models("ollama", force_refresh=True)
+        if is_using_live_models("ollama") and installed and installed[0] != used_model:
+            used_model = installed[0]
+            payload["model"] = used_model
+            resp = requests.post(endpoint, json=payload, timeout=timeout)
+
     if resp.status_code == 404:
         raise RuntimeError(
-            f"Ollama üzerinde `{model}` modeli bulunamadı. Terminalde `ollama pull {model}` komutunu çalıştırın."
+            f"Ollama üzerinde `{used_model}` modeli bulunamadı. "
+            f"Terminalde `ollama pull {used_model}` komutunu çalıştırın."
         )
     _check_http_errors(resp, "OLLAMA_BASE_URL")
     data = resp.json()
-    return str(data.get("message", {}).get("content", "")).strip()
+    raw_content = str(data.get("message", {}).get("content", ""))
+    return _clean_model_output(raw_content), used_model
 
 
 def _check_http_errors(resp: requests.Response, env_key_hint: str) -> None:

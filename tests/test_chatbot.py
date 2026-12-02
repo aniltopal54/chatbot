@@ -20,7 +20,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from characters import CHARACTERS  # noqa: E402
-from llm_client import generate_bot_reply  # noqa: E402
+from llm_client import clear_models_cache, generate_bot_reply, get_available_models  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 
@@ -93,6 +93,61 @@ class TestChatbotRequirements(unittest.TestCase):
         self.assertEqual(len(sent_messages), 4)
         self.assertEqual(sent_messages[1]["content"], "Merhaba, adım Ali.")
         self.assertEqual(sent_messages[3]["content"], "Adım neydi?")
+
+    @patch.dict(
+        os.environ,
+        {
+            "GEMINI_API_KEY": "gem_key",
+            "OPENAI_API_KEY": "oa_key",
+            "ANTHROPIC_API_KEY": "ant_key",
+        },
+        clear=False,
+    )
+    def test_live_model_discovery_all_providers(self) -> None:
+        """Gemini, OpenAI, Anthropic ve Ollama canlı model sorgulama uç noktalarını doğrular."""
+        clear_models_cache()
+
+        def fake_get(url: str, **kwargs):  # type: ignore[no-untyped-def]
+            resp = MagicMock()
+            resp.ok = True
+            if "generativelanguage.googleapis.com" in url:
+                resp.json.return_value = {
+                    "models": [
+                        {
+                            "name": "models/gemini-4-neon",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/text-embedding-004",
+                            "supportedGenerationMethods": ["embedContent"],
+                        },
+                    ]
+                }
+            elif "api.openai.com" in url:
+                resp.json.return_value = {
+                    "data": [{"id": "gpt-6.2-sol"}, {"id": "whisper-1"}]
+                }
+            elif "api.anthropic.com" in url:
+                resp.json.return_value = {
+                    "data": [{"id": "claude-sonnet-5-5"}, {"id": "claude-haiku-5-5"}]
+                }
+            elif "11434/api/tags" in url:
+                resp.json.return_value = {"models": [{"name": "qwen3.8:latest"}]}
+            return resp
+
+        with patch("llm_client.reload_environment"), patch(
+            "llm_client.requests.get", side_effect=fake_get
+        ):
+            self.assertEqual(get_available_models("gemini", force_refresh=True), ["gemini-4-neon"])
+            self.assertEqual(get_available_models("openai", force_refresh=True), ["gpt-6.2-sol"])
+            self.assertEqual(
+                get_available_models("anthropic", force_refresh=True),
+                ["claude-sonnet-5-5", "claude-haiku-5-5"],
+            )
+            self.assertEqual(
+                get_available_models("ollama", force_refresh=True), ["qwen3.8:latest"]
+            )
+        clear_models_cache()
 
     def test_streamlit_ui_flow_and_new_chat_reset(self) -> None:
         app_path = os.path.join(PROJECT_ROOT, "app.py")
