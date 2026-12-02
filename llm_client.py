@@ -136,16 +136,31 @@ def get_masked_key_preview(provider_id: str) -> str:
 
 def detect_configured_provider() -> Tuple[str, bool]:
     """
-    .env dosyasını kontrol ederek anahtarı tanımlanmış ilk sağlayıcıyı bulur.
-    Hiçbir anahtar tanımlı değilse varsayılan olarak ('gemini', False) döndürür.
+    .env dosyasını kontrol ederek son seçilen (DEFAULT_PROVIDER) veya anahtarı
+    tanımlanmış ilk sağlayıcıyı otomatik olarak bulur.
     """
     reload_environment()
+    preferred = os.getenv("DEFAULT_PROVIDER", "").strip()
+    if preferred in PROVIDERS and has_valid_configuration(preferred):
+        return preferred, True
+
     for provider_id in ["gemini", "groq", "openai", "anthropic"]:
         env_name = str(PROVIDERS[provider_id]["env_key"])
         val = os.getenv(env_name, "").strip()
         if val:
             return provider_id, True
     return "gemini", False
+
+
+def get_saved_default_model(provider_id: str) -> str:
+    """Son seçilen modeli (.env içindeki DEFAULT_MODEL) geçerliyse döndürür."""
+    reload_environment()
+    saved_provider = os.getenv("DEFAULT_PROVIDER", "").strip()
+    saved_model = os.getenv("DEFAULT_MODEL", "").strip()
+    models = get_available_models(provider_id)
+    if saved_provider == provider_id and saved_model in models:
+        return saved_model
+    return str(models[0])
 
 
 def has_valid_configuration(provider_id: str) -> bool:

@@ -26,6 +26,7 @@ from llm_client import (
     generate_bot_reply,
     get_available_models,
     get_masked_key_preview,
+    get_saved_default_model,
     has_valid_configuration,
     is_using_live_models,
     save_api_key_to_env,
@@ -70,8 +71,7 @@ def init_session_state() -> None:
         st.session_state.provider_id = default_provider
 
     if "model_name" not in st.session_state:
-        models = get_available_models(st.session_state.provider_id)
-        st.session_state.model_name = str(models[0])
+        st.session_state.model_name = get_saved_default_model(st.session_state.provider_id)
 
     if "last_error" not in st.session_state:
         st.session_state.last_error = None
@@ -210,8 +210,10 @@ with st.sidebar:
 
         if chosen_provider != st.session_state.provider_id:
             st.session_state.provider_id = chosen_provider
-            first_model = get_available_models(chosen_provider)[0]
-            st.session_state.model_name = str(first_model)
+            first_model = str(get_available_models(chosen_provider)[0])
+            st.session_state.model_name = first_model
+            save_api_key_to_env("DEFAULT_PROVIDER", chosen_provider)
+            save_api_key_to_env("DEFAULT_MODEL", first_model)
             st.session_state.last_error = None
             st.rerun()
 
@@ -219,11 +221,16 @@ with st.sidebar:
         if st.session_state.model_name not in available_models:
             st.session_state.model_name = available_models[0]
         model_idx = available_models.index(st.session_state.model_name)
-        st.session_state.model_name = st.selectbox(
+        chosen_model = st.selectbox(
             "Model",
             options=available_models,
             index=model_idx,
         )
+        if chosen_model != st.session_state.model_name:
+            st.session_state.model_name = chosen_model
+            save_api_key_to_env("DEFAULT_PROVIDER", chosen_provider)
+            save_api_key_to_env("DEFAULT_MODEL", chosen_model)
+            st.rerun()
 
         if is_using_live_models(chosen_provider):
             st.caption(f"🟢 Sunucudan **{len(available_models)} güncel model** canlı çekildi.")
@@ -243,34 +250,35 @@ with st.sidebar:
             masked_preview = get_masked_key_preview(chosen_provider)
             if masked_preview:
                 st.success(
-                    f"✅ `{env_key_name}` kalıcı olarak `.env` dosyasında kayıtlı "
-                    f"(`{masked_preview}`). Uygulamayı her açtığınızda otomatik okunur!"
+                    f"🔒 **Anahtar Kayıtlı (`{masked_preview}`)**\n\n"
+                    "Tekrar girmenize gerek yok; her açılışta otomatik bağlanır."
+                )
+                show_key_box = st.checkbox(
+                    "🔑 Kayıtlı anahtarı değiştirmek istiyorum",
+                    key=f"edit_key_{chosen_provider}",
                 )
             else:
                 st.caption(
-                    f"Anahtar değişkeni: `{env_key_name}` ([Ücretsiz Anahtar Al ↗]({key_url}))"
+                    f"Bu servis için henüz anahtar girilmedi (`{env_key_name}` · [Ücretsiz Anahtar Al ↗]({key_url}))"
                 )
-            key_input = st.text_input(
-                "API Anahtarı (Bir kez kaydetmeniz yeterli)",
-                type="password",
-                placeholder=(
-                    "Değiştirmek isterseniz yeni anahtarı yazın..."
-                    if masked_preview
-                    else "API anahtarınızı bir kez buraya yapıştırın..."
-                ),
-            )
-            if st.button("💾 .env Dosyasına Kalıcı Kaydet", use_container_width=True):
-                if key_input.strip():
-                    save_api_key_to_env(env_key_name, key_input)
-                    st.session_state.last_error = None
-                    st.success(
-                        f"{env_key_name} kalıcı olarak .env dosyasına kaydedildi! "
-                        "Artık tekrar girmenize gerek yok."
-                    )
-                    time.sleep(0.5)
-                    st.rerun()
-                else:
-                    st.warning("Lütfen geçerli bir API anahtarı girin.")
+                show_key_box = True
+
+            if show_key_box:
+                key_input = st.text_input(
+                    f"{env_key_name}",
+                    type="password",
+                    placeholder="API anahtarınızı buraya yapıştırın...",
+                )
+                if st.button("💾 .env Dosyasına Kalıcı Kaydet", use_container_width=True):
+                    if key_input.strip():
+                        save_api_key_to_env(env_key_name, key_input)
+                        save_api_key_to_env("DEFAULT_PROVIDER", chosen_provider)
+                        st.session_state.last_error = None
+                        st.success("Kalıcı olarak kaydedildi! Artık her açılışta hazırdır.")
+                        time.sleep(0.5)
+                        st.rerun()
+                    else:
+                        st.warning("Lütfen geçerli bir API anahtarı girin.")
         else:
             st.caption("Ollama yerelde ücretsiz çalışır; API anahtarı gerektirmez.")
 
